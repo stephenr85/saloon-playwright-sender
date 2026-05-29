@@ -71,7 +71,6 @@ The `waitUntil` strategy defaults to `'load'` rather than `'networkidle'` so pag
 | `PLAYWRIGHT_HEADLESS`         | *(headed)*                    | Set to `true` to run headless (use `xvfb-run` on CI) |
 | `PLAYWRIGHT_USER_DATA_DIR`    | `~/.playwright-sender-profile` | Persistent browser profile directory                  |
 | `PLAYWRIGHT_WAIT_UNTIL`       | `load`                        | Playwright `waitUntil` navigation strategy            |
-| `PLAYWRIGHT_SOLVE_SLIDER`     | `false`                       | Attempt to auto-solve DataDome-style slider challenges on 429 pages |
 
 ## Configuration
 
@@ -144,9 +143,11 @@ public function createDtoFromResponse(Response $response): array
 
 ## Browser interactions
 
+### `playwright_script` — post-load interactions
+
 Some pages require an action before their full content is available — expanding a collapsed section, clicking a "load more" button, or waiting for a lazy-loaded element.
 
-Define a `playwright_script` in your request's `defaultConfig()`. The script runs after the initial page load (after `networkidle`) and has access to the full [Playwright `page` API](https://playwright.dev/docs/api/class-page):
+Define a `playwright_script` in your request's `defaultConfig()`. The script runs **after the page loads successfully** and has access to the full [Playwright `page` API](https://playwright.dev/docs/api/class-page):
 
 ```php
 public function defaultConfig(): array
@@ -192,9 +193,53 @@ await page.click('.load-all-results');
 await page.waitForLoadState('networkidle');
 ```
 
+### `challenge_script` — bot-detection challenge handling
+
+Some sites return a `429 Too Many Requests` with an interactive challenge page (e.g. a DataDome slider) that must be solved before the real content loads.
+
+Define a `challenge_script` in your request's `defaultConfig()`. The script runs **on the 429 challenge page** instead of the passive 4-second retry:
+
+```php
+public function defaultConfig(): array
+{
+    return [
+        'challenge_script' => "
+            // Wait for the challenge component to render
+            const handle = await page.waitForSelector(
+                '.challenge-slider-handle, [role=\"slider\"]',
+                { timeout: 10000 }
+            ).catch(() => null);
+
+            if (!handle) return;
+
+            const handleBox = await handle.boundingBox();
+            const track = await page.$('.challenge-slider-track');
+            const trackBox = track ? await track.boundingBox() : null;
+
+            const startX = handleBox.x + handleBox.width / 2;
+            const startY = handleBox.y + handleBox.height / 2;
+            const endX = trackBox ? trackBox.x + trackBox.width - handleBox.width / 2 : startX + 280;
+
+            await page.mouse.move(startX, startY, { steps: 3 });
+            await page.mouse.down();
+            const steps = 40;
+            for (let i = 1; i <= steps; i++) {
+                const t = i / steps;
+                const eased = t < 0.5 ? 4*t*t*t : 1 - Math.pow(-2*t + 2, 3) / 2;
+                await page.mouse.move(startX + (endX - startX) * eased, startY + (Math.random() - 0.5) * 2);
+                await page.waitForTimeout(8 + Math.random() * 18);
+            }
+            await page.mouse.up();
+        ",
+    ];
+}
+```
+
+After the script runs, the service waits for the page to finish loading and returns whatever content is now available. If no `challenge_script` is set, the service falls back to a passive 4-second wait and one retry.
+
 ### Security note
 
-The `playwright_script` string is executed server-side via `new Function()`. The Node service binds to `127.0.0.1` by default precisely because of this — the script should always originate from your PHP application code, never from external user input.
+Both `playwright_script` and `challenge_script` are executed server-side via `new Function()`. The Node service binds to `127.0.0.1` by default precisely because of this — scripts should always originate from your PHP application code, never from external user input.
 
 ## Testing
 

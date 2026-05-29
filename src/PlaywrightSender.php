@@ -50,6 +50,9 @@ class PlaywrightSender implements Sender
         /** @var string|null $script */
         $script = $pendingRequest->config()->get('playwright_script');
 
+        /** @var string|null $challengeScript */
+        $challengeScript = $pendingRequest->config()->get('challenge_script');
+
         $serviceResponse = $this->guzzle->post($this->config->serviceUrl.'/navigate', [
             'json' => array_filter([
                 'url' => (string) $pendingRequest->getUrl(),
@@ -57,6 +60,7 @@ class PlaywrightSender implements Sender
                 'headers' => $this->flattenHeaders($pendingRequest->headers()->all()),
                 'mode' => $this->config->responseMode,
                 'script' => $script,
+                'challenge_script' => $challengeScript,
             ], fn (mixed $v) => $v !== null),
         ]);
 
