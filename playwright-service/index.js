@@ -65,20 +65,30 @@ async function navigatePage(url, headers, mode, script, challengeScript) {
 
         if (response && response.status() === 429) {
             if (challengeScript) {
-                // Run the caller-supplied challenge script on the blocked page,
-                // then wait for the real page to load.
+                // Run the caller-supplied challenge script on the blocked page.
                 // Intentional: script originates from PHP application code, not user input.
                 // The service must not be exposed beyond localhost.
                 const fn = new Function('page', `return (async () => { ${challengeScript} })()`);
                 await fn(page);
+
+                // After a successful drag DataDome removes the challenge overlay.
+                // Wait a moment for the page to settle, then check whether the
+                // challenge container is still present.
+                await page.waitForTimeout(2000);
                 try {
-                    await page.waitForLoadState(waitUntil, { timeout: 15000 });
+                    await page.waitForLoadState(waitUntil, { timeout: 10000 });
                 } catch {
-                    // page may already be in the right state
+                    // already loaded
                 }
-                const finalStatus = response.status();
-                // Re-read status after challenge attempt
-                response = { status: () => finalStatus, headers: () => response.headers() };
+
+                const stillBlocked = await page.$('.captcha-main, #DATADOME-CHALLENGE iframe')
+                    .then(el => !!el)
+                    .catch(() => false);
+
+                if (!stillBlocked) {
+                    response = { status: () => 200, headers: () => ({}) };
+                }
+                // If challenge is still present keep 429 so the DTO returns null gracefully.
             } else {
                 // No challenge script — passive wait and retry.
                 await page.waitForTimeout(4000);
