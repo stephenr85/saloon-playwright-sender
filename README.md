@@ -71,6 +71,7 @@ The `waitUntil` strategy defaults to `'load'` rather than `'networkidle'` so pag
 | `PLAYWRIGHT_HEADLESS`         | *(headed)*                    | Set to `true` to run headless (use `xvfb-run` on CI) |
 | `PLAYWRIGHT_USER_DATA_DIR`    | `~/.playwright-sender-profile` | Persistent browser profile directory                  |
 | `PLAYWRIGHT_WAIT_UNTIL`       | `load`                        | Playwright `waitUntil` navigation strategy            |
+| `PLAYWRIGHT_SOLVE_SLIDER`     | `false`                       | Attempt to auto-solve DataDome-style slider challenges on 429 pages |
 
 ## Configuration
 

@@ -13,6 +13,8 @@ app.use(express.json());
 const USER_DATA_DIR = process.env.PLAYWRIGHT_USER_DATA_DIR
     || path.join(os.homedir(), '.playwright-sender-profile');
 
+const SOLVE_SLIDER = process.env.PLAYWRIGHT_SOLVE_SLIDER === 'true';
+
 let context;
 
 const LAUNCH_ARGS = [
@@ -29,13 +31,12 @@ const CONTEXT_OPTIONS = {
 };
 
 async function initBrowser() {
-    // Persistent context accumulates Cloudflare clearance cookies across restarts.
-    // Falls back to system Chrome when available (better bot-detection bypass),
-    // then to the downloaded Chromium.
+    // Persistent context accumulates clearance cookies across restarts.
+    // Prefers system Chrome (better bot-detection profile) over Chromium.
     fs.mkdirSync(USER_DATA_DIR, { recursive: true });
 
-    // headless: false bypasses browser-fingerprint bot detection (Expedia "Bot or Not?").
-    // On headless CI servers, set PLAYWRIGHT_HEADLESS=true and use xvfb-run.
+    // headless: false passes fingerprint checks that headless Chromium fails.
+    // Set PLAYWRIGHT_HEADLESS=true for CI (pair with xvfb-run).
     const headless = process.env.PLAYWRIGHT_HEADLESS === 'true';
     const launchOptions = { headless, args: LAUNCH_ARGS };
 
@@ -53,21 +54,115 @@ async function initBrowser() {
     }
 }
 
+/**
+ * Attempt to solve a DataDome-style slider challenge.
+ *
+ * DataDome renders a PWA captcha that contains a horizontal slider the user
+ * must drag all the way to the right. We wait for the handle to appear, then
+ * perform a human-like drag with eased movement and micro-jitter.
+ *
+ * Returns true if the drag completed without error; the caller still needs to
+ * check whether the real page loaded afterwards.
+ */
+async function trySliderSolve(page) {
+    // DataDome slider handle selectors (most-specific first).
+    const HANDLE_SELECTORS = [
+        '.dd-captcha-slider-btn',
+        '[class*="captcha"][class*="slider"][class*="btn"]',
+        '[class*="slider-btn"]',
+        '[role="slider"]',
+    ];
+
+    // Wait up to 12 s for the challenge component to render.
+    let handle = null;
+    for (const sel of HANDLE_SELECTORS) {
+        try {
+            handle = await page.waitForSelector(sel, { timeout: 12000 });
+            if (handle) break;
+        } catch {
+            // try next selector
+        }
+    }
+
+    if (!handle) return false;
+
+    const handleBox = await handle.boundingBox();
+    if (!handleBox) return false;
+
+    // Find the track so we know how far to drag.
+    const TRACK_SELECTORS = [
+        '.dd-captcha-slider-bar',
+        '[class*="captcha"][class*="slider"][class*="bar"]',
+        '[class*="slider-bar"]',
+        '[class*="slider-track"]',
+    ];
+
+    let trackBox = null;
+    for (const sel of TRACK_SELECTORS) {
+        const track = await page.$(sel);
+        if (track) {
+            trackBox = await track.boundingBox();
+            if (trackBox) break;
+        }
+    }
+
+    const startX = handleBox.x + handleBox.width / 2;
+    const startY = handleBox.y + handleBox.height / 2;
+    const endX = trackBox
+        ? trackBox.x + trackBox.width - handleBox.width / 2
+        : startX + 280;
+
+    // Ease-in-out drag with slight vertical jitter to mimic human movement.
+    await page.mouse.move(startX, startY, { steps: 3 });
+    await page.mouse.down();
+
+    const STEPS = 40;
+    for (let i = 1; i <= STEPS; i++) {
+        const t = i / STEPS;
+        // Cubic ease-in-out
+        const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+        const x = startX + (endX - startX) * eased;
+        const jitter = (Math.random() - 0.5) * 2;
+        await page.mouse.move(x, startY + jitter);
+        await page.waitForTimeout(8 + Math.random() * 18);
+    }
+
+    await page.mouse.up();
+    return true;
+}
+
 async function navigatePage(url, headers, mode, script) {
     const page = await context.newPage();
+    const waitUntil = process.env.PLAYWRIGHT_WAIT_UNTIL || 'load';
 
     try {
         if (Object.keys(headers).length > 0) {
             await page.setExtraHTTPHeaders(headers);
         }
 
-        const waitUntil = process.env.PLAYWRIGHT_WAIT_UNTIL || 'load';
         let response = await page.goto(url, { waitUntil });
 
-        // Give the bot-detection challenge time to resolve then retry once.
         if (response && response.status() === 429) {
-            await page.waitForTimeout(4000);
-            response = await page.goto(url, { waitUntil });
+            if (SOLVE_SLIDER) {
+                const solved = await trySliderSolve(page);
+                if (solved) {
+                    // After the drag the page should navigate to the real content.
+                    try {
+                        await page.waitForNavigation({ waitUntil, timeout: 15000 });
+                        response = await page.waitForResponse(r => r.url() === url || r.url().startsWith(url), { timeout: 5000 }).catch(() => response);
+                    } catch {
+                        // waitForNavigation may time out if we're already on the right page
+                    }
+                    const freshStatus = await page.evaluate(() => document.readyState);
+                    if (freshStatus === 'complete') {
+                        response = { status: () => 200, headers: () => ({}) };
+                    }
+                }
+            } else {
+                // Give the challenge JS a moment then retry once.
+                await page.waitForTimeout(4000);
+                response = await page.goto(url, { waitUntil });
+            }
         }
 
         if (script) {
