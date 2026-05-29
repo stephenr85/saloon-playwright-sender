@@ -1,32 +1,74 @@
 const express = require('express');
-const { chromium } = require('playwright');
+const { chromium } = require('playwright-extra');
+const StealthPlugin = require('puppeteer-extra-plugin-stealth');
+const os = require('os');
+const path = require('path');
+const fs = require('fs');
+
+chromium.use(StealthPlugin());
 
 const app = express();
 app.use(express.json());
 
-let browser;
+const USER_DATA_DIR = process.env.PLAYWRIGHT_USER_DATA_DIR
+    || path.join(os.homedir(), '.playwright-sender-profile');
+
 let context;
 
+const LAUNCH_ARGS = [
+    '--no-sandbox',
+    '--disable-setuid-sandbox',
+    '--disable-dev-shm-usage',
+];
+
+const CONTEXT_OPTIONS = {
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    viewport: { width: 1280, height: 800 },
+    locale: 'en-US',
+    extraHTTPHeaders: { 'Accept-Language': 'en-US,en;q=0.9' },
+};
+
 async function initBrowser() {
-    browser = await chromium.launch();
-    context = await browser.newContext();
-}
+    // Persistent context accumulates Cloudflare clearance cookies across restarts.
+    // Falls back to system Chrome when available (better bot-detection bypass),
+    // then to the downloaded Chromium.
+    fs.mkdirSync(USER_DATA_DIR, { recursive: true });
 
-app.post('/navigate', async (req, res) => {
-    const { url, method = 'GET', headers = {}, mode = 'html', script = null } = req.body;
-
-    if (!url) {
-        return res.status(400).json({ error: 'url is required' });
-    }
+    // headless: false bypasses browser-fingerprint bot detection (Expedia "Bot or Not?").
+    // On headless CI servers, set PLAYWRIGHT_HEADLESS=true and use xvfb-run.
+    const headless = process.env.PLAYWRIGHT_HEADLESS === 'true';
+    const launchOptions = { headless, args: LAUNCH_ARGS };
 
     try {
-        const page = await context.newPage();
+        context = await chromium.launchPersistentContext(USER_DATA_DIR, {
+            ...launchOptions,
+            channel: 'chrome',
+            ...CONTEXT_OPTIONS,
+        });
+    } catch {
+        context = await chromium.launchPersistentContext(USER_DATA_DIR, {
+            ...launchOptions,
+            ...CONTEXT_OPTIONS,
+        });
+    }
+}
 
+async function navigatePage(url, headers, mode, script) {
+    const page = await context.newPage();
+
+    try {
         if (Object.keys(headers).length > 0) {
             await page.setExtraHTTPHeaders(headers);
         }
 
-        const response = await page.goto(url, { waitUntil: 'networkidle' });
+        const waitUntil = process.env.PLAYWRIGHT_WAIT_UNTIL || 'load';
+        let response = await page.goto(url, { waitUntil });
+
+        // Give the bot-detection challenge time to resolve then retry once.
+        if (response && response.status() === 429) {
+            await page.waitForTimeout(4000);
+            response = await page.goto(url, { waitUntil });
+        }
 
         if (script) {
             // Intentional: script originates from PHP application code, not user input.
@@ -40,9 +82,22 @@ app.post('/navigate', async (req, res) => {
         const html = mode === 'html' ? await page.content() : null;
         const body = mode === 'body' && response ? await response.text() : null;
 
+        return { status, headers: responseHeaders, html, body };
+    } finally {
         await page.close();
+    }
+}
 
-        res.json({ status, headers: responseHeaders, html, body });
+app.post('/navigate', async (req, res) => {
+    const { url, method = 'GET', headers = {}, mode = 'html', script = null } = req.body;
+
+    if (!url) {
+        return res.status(400).json({ error: 'url is required' });
+    }
+
+    try {
+        const result = await navigatePage(url, headers, mode, script);
+        res.json(result);
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
@@ -63,6 +118,6 @@ initBrowser().then(() => {
 });
 
 process.on('SIGTERM', async () => {
-    await browser?.close();
+    await context?.close();
     process.exit(0);
 });

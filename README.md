@@ -31,19 +31,46 @@ php artisan vendor:publish --tag=playwright-sender-config
 
 ```bash
 cd vendor/rushing/saloon-playwright-sender/playwright-service
-npm install
+yarn install          # or: npm install
 npx playwright install chromium
 node index.js
 ```
 
 The service binds to `127.0.0.1` (loopback only) by default and is not reachable from outside the host.
 
+> **Tip — Laravel projects:** add the install steps to your `composer.json` `post-autoload-dump` scripts so they run automatically on `composer install` / `composer update`:
+>
+> ```json
+> "post-autoload-dump": [
+>     "...",
+>     "yarn --cwd vendor/rushing/saloon-playwright-sender/playwright-service install --silent",
+>     "@php -r \"passthru('cd vendor/rushing/saloon-playwright-sender/playwright-service && npx playwright install chromium --quiet 2>&1');\""
+> ]
+> ```
+>
+> Set `PLAYWRIGHT_AUTO_START=true` in `.env.testing` so the service starts automatically during test runs.
+
+### Bot-detection bypass
+
+The service launches Chrome (preferred, via `channel: 'chrome'`) or the downloaded Chromium headless shell as a fallback. It uses a **persistent browser profile** (`~/.playwright-sender-profile` by default) so that bot-detection clearance cookies survive between process restarts.
+
+To pass Cloudflare and similar bot checks, the service:
+- Uses `--disable-blink-features=AutomationControlled`
+- Masks `navigator.webdriver` via an init script
+- Launches in headed mode by default (`PLAYWRIGHT_HEADLESS=true` to override)
+- Retries once after a short wait on `429 Too Many Requests`
+
+The `waitUntil` strategy defaults to `'load'` rather than `'networkidle'` so pages with persistent analytics requests don't time out. Override with `PLAYWRIGHT_WAIT_UNTIL`.
+
 ### Environment variables (Node service)
 
-| Variable | Default       | Description                        |
-|----------|---------------|------------------------------------|
-| `PORT`   | `3000`        | Port the service listens on        |
-| `HOST`   | `127.0.0.1`   | Interface to bind — keep as loopback unless behind a trusted internal network |
+| Variable                      | Default                       | Description                                           |
+|-------------------------------|-------------------------------|-------------------------------------------------------|
+| `PORT`                        | `3000`                        | Port the service listens on                           |
+| `HOST`                        | `127.0.0.1`                   | Interface to bind — keep as loopback                  |
+| `PLAYWRIGHT_HEADLESS`         | *(headed)*                    | Set to `true` to run headless (use `xvfb-run` on CI) |
+| `PLAYWRIGHT_USER_DATA_DIR`    | `~/.playwright-sender-profile` | Persistent browser profile directory                  |
+| `PLAYWRIGHT_WAIT_UNTIL`       | `load`                        | Playwright `waitUntil` navigation strategy            |
 
 ## Configuration
 
