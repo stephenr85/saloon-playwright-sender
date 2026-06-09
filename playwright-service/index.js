@@ -33,8 +33,9 @@ async function initBrowser() {
     // Prefers system Chrome (better bot-detection profile) over Chromium.
     fs.mkdirSync(USER_DATA_DIR, { recursive: true });
 
-    // headless: false passes fingerprint checks that headless Chromium fails.
-    // Set PLAYWRIGHT_HEADLESS=true for CI (pair with xvfb-run).
+    // headless: false (default) passes fingerprint checks that headless Chromium fails.
+    // On a server with no display, run this headed browser under a virtual display: `xvfb-run -a node index.js`.
+    // Set PLAYWRIGHT_HEADLESS=true to run headless (no display/xvfb needed, but more bot blocks).
     const headless = process.env.PLAYWRIGHT_HEADLESS === 'true';
     const launchOptions = { headless, args: LAUNCH_ARGS };
 

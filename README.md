@@ -60,6 +60,11 @@ To pass Cloudflare and similar bot checks, the service:
 - Launches in headed mode by default (`PLAYWRIGHT_HEADLESS=true` to override)
 - Retries once after a short wait on `429 Too Many Requests`
 
+> **Headless vs. headed on a server.** Headed mode passes fingerprint checks that headless Chromium fails, so
+> the default is headed. On a server with **no display** (CI, a headless VM), run the *headed* browser under a
+> virtual display: `xvfb-run -a node index.js`. `xvfb-run` is only needed for headed mode — if you set
+> `PLAYWRIGHT_HEADLESS=true`, no display (and no Xvfb) is required, but expect more bot blocks.
+
 The `waitUntil` strategy defaults to `'load'` rather than `'networkidle'` so pages with persistent analytics requests don't time out. Override with `PLAYWRIGHT_WAIT_UNTIL`.
 
 ### Environment variables (Node service)
@@ -68,7 +73,7 @@ The `waitUntil` strategy defaults to `'load'` rather than `'networkidle'` so pag
 |-------------------------------|-------------------------------|-------------------------------------------------------|
 | `PORT`                        | `3000`                        | Port the service listens on                           |
 | `HOST`                        | `127.0.0.1`                   | Interface to bind — keep as loopback                  |
-| `PLAYWRIGHT_HEADLESS`         | *(headed)*                    | Set to `true` to run headless (use `xvfb-run` on CI) |
+| `PLAYWRIGHT_HEADLESS`         | *(headed)*                    | `true` runs headless (no display needed). Headed (default) needs a display — on a headless server wrap with `xvfb-run` |
 | `PLAYWRIGHT_USER_DATA_DIR`    | `~/.playwright-sender-profile` | Persistent browser profile directory                  |
 | `PLAYWRIGHT_WAIT_UNTIL`       | `load`                        | Playwright `waitUntil` navigation strategy            |
 
