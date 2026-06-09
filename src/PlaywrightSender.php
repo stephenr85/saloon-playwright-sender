@@ -20,7 +20,7 @@ class PlaywrightSender implements Sender
     private Client $guzzle;
 
     public function __construct(
-        private readonly PlaywrightServiceConfig $config = new PlaywrightServiceConfig(),
+        private readonly PlaywrightServiceConfig $config = new PlaywrightServiceConfig,
         ?Client $guzzle = null,
     ) {
         $this->guzzle = $guzzle ?? new Client(['timeout' => $this->config->timeout]);
@@ -28,14 +28,14 @@ class PlaywrightSender implements Sender
 
     public function getFactoryCollection(): FactoryCollection
     {
-        $factory = new HttpFactory();
+        $factory = new HttpFactory;
 
         return new FactoryCollection(
             requestFactory: $factory,
             uriFactory: $factory,
             streamFactory: $factory,
             responseFactory: $factory,
-            multipartBodyFactory: new GuzzleMultipartBodyFactory(),
+            multipartBodyFactory: new GuzzleMultipartBodyFactory,
         );
     }
 
@@ -67,7 +67,9 @@ class PlaywrightSender implements Sender
         $data = json_decode((string) $serviceResponse->getBody(), true);
 
         $status = is_array($data) ? (int) ($data['status'] ?? 200) : 200;
-        $headers = is_array($data) && is_array($data['headers'] ?? null) ? $data['headers'] : [];
+        $headers = is_array($data) && is_array($data['headers'] ?? null)
+            ? $this->normalizeResponseHeaders($data['headers'])
+            : [];
         $body = is_array($data)
             ? match ($this->config->responseMode) {
                 'body' => (string) ($data['body'] ?? ''),
@@ -168,5 +170,44 @@ class PlaywrightSender implements Sender
             fn (mixed $value) => is_array($value) ? implode(', ', $value) : (string) $value,
             $headers,
         );
+    }
+
+    /**
+     * Normalize response headers from the Playwright service into PSR-7-safe values.
+     *
+     * Playwright joins multi-value headers (e.g. Akamai's `server-timing`) with newlines, but Guzzle/PSR-7
+     * reject header values containing CR/LF. Split such values back into an array of individual values so
+     * the data is preserved and the response can be constructed without throwing.
+     *
+     * @param  array<string, mixed>  $headers
+     * @return array<string, string|string[]>
+     */
+    private function normalizeResponseHeaders(array $headers): array
+    {
+        $normalized = [];
+
+        foreach ($headers as $name => $value) {
+            $values = is_array($value) ? $value : [(string) $value];
+
+            $split = [];
+
+            foreach ($values as $single) {
+                foreach (preg_split('/\r\n|\r|\n/', (string) $single) as $part) {
+                    $part = trim($part);
+
+                    if ($part !== '') {
+                        $split[] = $part;
+                    }
+                }
+            }
+
+            if ($split === []) {
+                continue;
+            }
+
+            $normalized[$name] = count($split) === 1 ? $split[0] : $split;
+        }
+
+        return $normalized;
     }
 }

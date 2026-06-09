@@ -6,6 +6,7 @@ use GuzzleHttp\Client;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Response as GuzzleResponse;
+use Psr\Http\Message\RequestInterface;
 use Rushing\SaloonPlaywright\PlaywrightSender;
 use Rushing\SaloonPlaywright\PlaywrightServiceConfig;
 use Saloon\Data\FactoryCollection;
@@ -29,10 +30,9 @@ function makeGuzzleMock(int $status, array $body): Client
 
 function makePendingRequest(string $baseUrl = 'https://example.com', string $endpoint = '/test'): PendingRequest
 {
-    $connector = new class ($baseUrl) extends Connector {
-        public function __construct(private string $base)
-        {
-        }
+    $connector = new class($baseUrl) extends Connector
+    {
+        public function __construct(private string $base) {}
 
         public function resolveBaseUrl(): string
         {
@@ -40,12 +40,11 @@ function makePendingRequest(string $baseUrl = 'https://example.com', string $end
         }
     };
 
-    $request = new class ($endpoint) extends Request {
+    $request = new class($endpoint) extends Request
+    {
         protected Method $method = Method::GET;
 
-        public function __construct(private string $endpoint)
-        {
-        }
+        public function __construct(private string $endpoint) {}
 
         public function resolveEndpoint(): string
         {
@@ -62,7 +61,7 @@ function makePendingRequest(string $baseUrl = 'https://example.com', string $end
 
 describe('PlaywrightServiceConfig', function () {
     it('uses sensible defaults', function () {
-        $config = new PlaywrightServiceConfig();
+        $config = new PlaywrightServiceConfig;
 
         expect($config->serviceUrl)->toBe('http://localhost:3000')
             ->and($config->timeout)->toBe(30)
@@ -89,7 +88,7 @@ describe('PlaywrightServiceConfig', function () {
 
 describe('PlaywrightSender', function () {
     it('returns a valid FactoryCollection', function () {
-        $sender = new PlaywrightSender();
+        $sender = new PlaywrightSender;
 
         expect($sender->getFactoryCollection())->toBeInstanceOf(FactoryCollection::class);
     });
@@ -154,7 +153,7 @@ describe('PlaywrightSender', function () {
         $capturedBody = null;
 
         $mock = new MockHandler([
-            function (\Psr\Http\Message\RequestInterface $request) use (&$capturedBody) {
+            function (RequestInterface $request) use (&$capturedBody) {
                 $capturedBody = json_decode((string) $request->getBody(), true);
 
                 return new GuzzleResponse(200, [], json_encode([
@@ -178,7 +177,7 @@ describe('PlaywrightSender', function () {
         $capturedBody = null;
 
         $mock = new MockHandler([
-            function (\Psr\Http\Message\RequestInterface $request) use (&$capturedBody) {
+            function (RequestInterface $request) use (&$capturedBody) {
                 $capturedBody = json_decode((string) $request->getBody(), true);
 
                 return new GuzzleResponse(200, [], json_encode([
@@ -201,12 +200,12 @@ describe('PlaywrightSender', function () {
         $requestLog = [];
 
         $mock = new MockHandler([
-            function (\Psr\Http\Message\RequestInterface $request) use (&$requestLog) {
+            function (RequestInterface $request) use (&$requestLog) {
                 $requestLog[] = $request->getUri()->getPath();
 
                 return new GuzzleResponse(200, [], json_encode(['ok' => true]));
             },
-            function (\Psr\Http\Message\RequestInterface $request) use (&$requestLog) {
+            function (RequestInterface $request) use (&$requestLog) {
                 $requestLog[] = $request->getUri()->getPath();
 
                 return new GuzzleResponse(200, [], json_encode([
@@ -232,7 +231,7 @@ describe('PlaywrightSender', function () {
         $capturedBody = null;
 
         $mock = new MockHandler([
-            function (\Psr\Http\Message\RequestInterface $request) use (&$capturedBody) {
+            function (RequestInterface $request) use (&$capturedBody) {
                 $capturedBody = json_decode((string) $request->getBody(), true);
 
                 return new GuzzleResponse(200, [], json_encode([
@@ -247,10 +246,9 @@ describe('PlaywrightSender', function () {
         $guzzle = new Client(['handler' => HandlerStack::create($mock)]);
         $sender = new PlaywrightSender(guzzle: $guzzle);
 
-        $connector = new class ('https://example.com') extends Connector {
-            public function __construct(private string $base)
-            {
-            }
+        $connector = new class('https://example.com') extends Connector
+        {
+            public function __construct(private string $base) {}
 
             public function resolveBaseUrl(): string
             {
@@ -258,7 +256,8 @@ describe('PlaywrightSender', function () {
             }
         };
 
-        $request = new class () extends Request {
+        $request = new class extends Request
+        {
             protected Method $method = Method::GET;
 
             public function resolveEndpoint(): string
@@ -275,6 +274,29 @@ describe('PlaywrightSender', function () {
         $sender->send(new PendingRequest($connector, $request));
 
         expect($capturedBody['script'])->toBe("await page.click('.load-more');");
+    });
+
+    it('builds a response without throwing when headers contain newline-joined values', function () {
+        $servicePayload = [
+            'status' => 200,
+            'headers' => [
+                'content-type' => 'text/html',
+                // Akamai joins multi-value headers with newlines; Guzzle/PSR-7 reject CR/LF in values.
+                'server-timing' => "edge; dur=21\norigin; dur=1162\ncdn-cache; desc=MISS",
+            ],
+            'html' => '<html><body>ok</body></html>',
+            'body' => null,
+        ];
+
+        $sender = new PlaywrightSender(
+            guzzle: makeGuzzleMock(200, $servicePayload),
+        );
+
+        $response = $sender->send(makePendingRequest());
+
+        expect($response->status())->toBe(200)
+            ->and($response->body())->toBe('<html><body>ok</body></html>')
+            ->and($response->header('server-timing'))->toContain('edge; dur=21');
     });
 
     it('returns a fulfilled promise from sendAsync', function () {
