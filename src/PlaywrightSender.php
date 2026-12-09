@@ -20,7 +20,7 @@ class PlaywrightSender implements Sender
     private Client $guzzle;
 
     public function __construct(
-        private readonly PlaywrightServiceConfig $config = new PlaywrightServiceConfig,
+        private readonly PlaywrightServiceConfig $config = new PlaywrightServiceConfig(),
         ?Client $guzzle = null,
     ) {
         $this->guzzle = $guzzle ?? new Client(['timeout' => $this->config->timeout]);
@@ -28,14 +28,14 @@ class PlaywrightSender implements Sender
 
     public function getFactoryCollection(): FactoryCollection
     {
-        $factory = new HttpFactory;
+        $factory = new HttpFactory();
 
         return new FactoryCollection(
             requestFactory: $factory,
             uriFactory: $factory,
             streamFactory: $factory,
             responseFactory: $factory,
-            multipartBodyFactory: new GuzzleMultipartBodyFactory,
+            multipartBodyFactory: new GuzzleMultipartBodyFactory(),
         );
     }
 
@@ -55,7 +55,8 @@ class PlaywrightSender implements Sender
 
         $serviceResponse = $this->guzzle->post($this->config->serviceUrl.'/navigate', [
             'json' => array_filter([
-                'url' => (string) $pendingRequest->getUrl(),
+                // The PSR request's URI carries the query string; PendingRequest::getUrl() does not.
+                'url' => (string) $psrRequest->getUri(),
                 'method' => $pendingRequest->getMethod()->value,
                 'headers' => $this->flattenHeaders($pendingRequest->headers()->all()),
                 'mode' => $this->config->responseMode,

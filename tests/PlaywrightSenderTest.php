@@ -30,9 +30,10 @@ function makeGuzzleMock(int $status, array $body): Client
 
 function makePendingRequest(string $baseUrl = 'https://example.com', string $endpoint = '/test'): PendingRequest
 {
-    $connector = new class($baseUrl) extends Connector
-    {
-        public function __construct(private string $base) {}
+    $connector = new class ($baseUrl) extends Connector {
+        public function __construct(private string $base)
+        {
+        }
 
         public function resolveBaseUrl(): string
         {
@@ -40,11 +41,12 @@ function makePendingRequest(string $baseUrl = 'https://example.com', string $end
         }
     };
 
-    $request = new class($endpoint) extends Request
-    {
+    $request = new class ($endpoint) extends Request {
         protected Method $method = Method::GET;
 
-        public function __construct(private string $endpoint) {}
+        public function __construct(private string $endpoint)
+        {
+        }
 
         public function resolveEndpoint(): string
         {
@@ -61,7 +63,7 @@ function makePendingRequest(string $baseUrl = 'https://example.com', string $end
 
 describe('PlaywrightServiceConfig', function () {
     it('uses sensible defaults', function () {
-        $config = new PlaywrightServiceConfig;
+        $config = new PlaywrightServiceConfig();
 
         expect($config->serviceUrl)->toBe('http://localhost:3000')
             ->and($config->timeout)->toBe(30)
@@ -88,7 +90,7 @@ describe('PlaywrightServiceConfig', function () {
 
 describe('PlaywrightSender', function () {
     it('returns a valid FactoryCollection', function () {
-        $sender = new PlaywrightSender;
+        $sender = new PlaywrightSender();
 
         expect($sender->getFactoryCollection())->toBeInstanceOf(FactoryCollection::class);
     });
@@ -173,6 +175,25 @@ describe('PlaywrightSender', function () {
         expect($capturedBody['url'])->toBe('https://imdb.com/title/tt0111161/locations/');
     });
 
+    it('forwards the query string with the target URL', function () {
+        $capturedBody = null;
+
+        $mock = new MockHandler([
+            function (\Psr\Http\Message\RequestInterface $request) use (&$capturedBody) {
+                $capturedBody = json_decode((string) $request->getBody(), true);
+
+                return new GuzzleResponse(200, [], json_encode(['status' => 200, 'headers' => [], 'html' => '']));
+            },
+        ]);
+
+        $pendingRequest = makePendingRequest('https://shop.example', '/products.json');
+        $pendingRequest->query()->merge(['page' => 3, 'limit' => 250]);
+
+        (new PlaywrightSender(guzzle: new Client(['handler' => HandlerStack::create($mock)])))->send($pendingRequest);
+
+        expect($capturedBody['url'])->toBe('https://shop.example/products.json?page=3&limit=250');
+    });
+
     it('omits the script key when no playwright_script config is set', function () {
         $capturedBody = null;
 
@@ -246,9 +267,10 @@ describe('PlaywrightSender', function () {
         $guzzle = new Client(['handler' => HandlerStack::create($mock)]);
         $sender = new PlaywrightSender(guzzle: $guzzle);
 
-        $connector = new class('https://example.com') extends Connector
-        {
-            public function __construct(private string $base) {}
+        $connector = new class ('https://example.com') extends Connector {
+            public function __construct(private string $base)
+            {
+            }
 
             public function resolveBaseUrl(): string
             {
@@ -256,8 +278,7 @@ describe('PlaywrightSender', function () {
             }
         };
 
-        $request = new class extends Request
-        {
+        $request = new class () extends Request {
             protected Method $method = Method::GET;
 
             public function resolveEndpoint(): string

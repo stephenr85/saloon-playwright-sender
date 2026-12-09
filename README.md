@@ -12,7 +12,7 @@ A [Saloon](https://docs.saloon.dev) `Sender` that dispatches requests through a 
 ## Requirements
 
 - PHP 8.2+
-- [Saloon v3](https://docs.saloon.dev)
+- [Saloon v3 or v4](https://docs.saloon.dev)
 - Node.js 18+
 
 ## Installation
