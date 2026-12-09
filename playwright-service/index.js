@@ -53,6 +53,48 @@ async function initBrowser() {
     }
 }
 
+/**
+ * The raw body of the final response, read before any further page work. Chrome drops large bodies from
+ * its inspector cache (and a solved challenge leaves a stand-in response with no body), so those are
+ * fetched again through the browser context, which shares the page's cookies and challenge clearance.
+ * A refetch reports its own status and headers, so a throttled retry is never passed off as a success.
+ */
+/**
+ * Chrome keeps only ~10 MB of response bodies for the inspector, so a large JSON listing can be gone by
+ * the time it is read. Raise the limits for this page (Chromium only; other engines skip it).
+ */
+async function keepLargeBodies(page) {
+    try {
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send('Network.enable', {
+            maxTotalBufferSize: MAX_BODY_BUFFER_BYTES * 2,
+            maxResourceBufferSize: MAX_BODY_BUFFER_BYTES,
+        });
+    } catch {
+        // Not Chromium: readBody() falls back to refetching.
+    }
+}
+
+async function readBody(response, url, headers) {
+    if (typeof response.text === 'function') {
+        try {
+            return { body: await response.text() };
+        } catch (err) {
+            if (!/evicted|No resource with given identifier|Network\.getResponseBody/i.test(err.message)) {
+                throw err;
+            }
+        }
+    }
+
+    const refetch = await context.request.get(url, { headers });
+    const refetchHeaders = {};
+    for (const { name, value } of refetch.headersArray()) {
+        (refetchHeaders[name] ??= []).push(value);
+    }
+
+    return { body: await refetch.text(), status: refetch.status(), headers: refetchHeaders };
+}
+
 async function navigatePage(url, headers, mode, script, challengeScript) {
     const page = await context.newPage();
     const waitUntil = process.env.PLAYWRIGHT_WAIT_UNTIL || 'load';
@@ -60,6 +102,10 @@ async function navigatePage(url, headers, mode, script, challengeScript) {
     try {
         if (Object.keys(headers).length > 0) {
             await page.setExtraHTTPHeaders(headers);
+        }
+
+        if (mode === 'body') {
+            await keepLargeBodies(page);
         }
 
         let response = await page.goto(url, { waitUntil });
@@ -97,6 +143,10 @@ async function navigatePage(url, headers, mode, script, challengeScript) {
             }
         }
 
+        // Read the raw body before any further page work: Chrome evicts large response bodies from its
+        // inspector cache, after which response.text() fails.
+        const read = mode === 'body' && response ? await readBody(response, url, headers) : null;
+
         if (script) {
             // Intentional: script originates from PHP application code, not user input.
             // The service must not be exposed beyond localhost.
@@ -104,10 +154,10 @@ async function navigatePage(url, headers, mode, script, challengeScript) {
             await fn(page);
         }
 
-        const status = response ? response.status() : 200;
-        const responseHeaders = response ? response.headers() : {};
+        const status = read?.status ?? (response ? response.status() : 200);
+        const responseHeaders = read?.headers ?? (response ? response.headers() : {});
+        const body = read?.body ?? null;
         const html = mode === 'html' ? await page.content() : null;
-        const body = mode === 'body' && response ? await response.text() : null;
 
         return { status, headers: responseHeaders, html, body };
     } finally {
@@ -133,6 +183,7 @@ app.post('/navigate', async (req, res) => {
 app.get('/health', (_req, res) => res.json({ ok: true }));
 
 const PORT = process.env.PORT || 3000;
+const MAX_BODY_BUFFER_BYTES = Number(process.env.MAX_BODY_BUFFER_BYTES || 100 * 1024 * 1024);
 const HOST = process.env.HOST || '127.0.0.1';
 
 initBrowser().then(() => {
