@@ -2,3 +2,4 @@
 /build
 /.phpunit.result.cache
 /.phpunit.cache
+/playwright-service/node_modules

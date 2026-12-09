@@ -8,7 +8,7 @@ let browser;
 let context;
 
 async function initBrowser() {
-    browser = await chromium.launch();
+    browser = await chromium.launch({ headless: process.env.HEADLESS !== '0' });
     context = await browser.newContext();
 }
 
@@ -26,7 +26,17 @@ app.post('/navigate', async (req, res) => {
             await page.setExtraHTTPHeaders(headers);
         }
 
-        const response = await page.goto(url, { waitUntil: 'networkidle' });
+        let response = await page.goto(url, { waitUntil: 'networkidle' });
+
+        // A Cloudflare managed challenge answers first with a 403/503 interstitial, then reloads the URL once
+        // the browser passes. Wait for that real response instead of returning the challenge page.
+        if (response && response.headers()['cf-mitigated'] === 'challenge') {
+            response = await page.waitForResponse(
+                (r) => r.url() === response.url() && r.headers()['cf-mitigated'] !== 'challenge',
+                { timeout: CHALLENGE_TIMEOUT_MS },
+            );
+            await page.waitForLoadState('networkidle');
+        }
 
         if (script) {
             // Intentional: script originates from PHP application code, not user input.
@@ -36,7 +46,11 @@ app.post('/navigate', async (req, res) => {
         }
 
         const status = response ? response.status() : 200;
-        const responseHeaders = response ? response.headers() : {};
+        // headersArray() keeps repeated headers apart; headers() joins them with newlines, which PSR-7 rejects.
+        const responseHeaders = {};
+        for (const { name, value } of response ? await response.headersArray() : []) {
+            (responseHeaders[name] ??= []).push(value);
+        }
         const html = mode === 'html' ? await page.content() : null;
         const body = mode === 'body' && response ? await response.text() : null;
 
@@ -51,6 +65,7 @@ app.post('/navigate', async (req, res) => {
 app.get('/health', (_req, res) => res.json({ ok: true }));
 
 const PORT = process.env.PORT || 3000;
+const CHALLENGE_TIMEOUT_MS = Number(process.env.CHALLENGE_TIMEOUT_MS || 30000);
 const HOST = process.env.HOST || '127.0.0.1';
 
 initBrowser().then(() => {

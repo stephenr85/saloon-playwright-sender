@@ -174,6 +174,25 @@ describe('PlaywrightSender', function () {
         expect($capturedBody['url'])->toBe('https://imdb.com/title/tt0111161/locations/');
     });
 
+    it('forwards the query string with the target URL', function () {
+        $capturedBody = null;
+
+        $mock = new MockHandler([
+            function (\Psr\Http\Message\RequestInterface $request) use (&$capturedBody) {
+                $capturedBody = json_decode((string) $request->getBody(), true);
+
+                return new GuzzleResponse(200, [], json_encode(['status' => 200, 'headers' => [], 'html' => '']));
+            },
+        ]);
+
+        $pendingRequest = makePendingRequest('https://shop.example', '/products.json');
+        $pendingRequest->query()->merge(['page' => 3, 'limit' => 250]);
+
+        (new PlaywrightSender(guzzle: new Client(['handler' => HandlerStack::create($mock)])))->send($pendingRequest);
+
+        expect($capturedBody['url'])->toBe('https://shop.example/products.json?page=3&limit=250');
+    });
+
     it('omits the script key when no playwright_script config is set', function () {
         $capturedBody = null;
 
@@ -294,4 +313,24 @@ describe('PlaywrightSender', function () {
 
         expect($response->status())->toBe(200);
     });
+});
+
+it('accepts repeated response headers, whether joined by newlines or sent as arrays', function () {
+    $sender = new PlaywrightSender(
+        new PlaywrightServiceConfig(responseMode: 'body'),
+        makeGuzzleMock(200, [
+            'status' => 200,
+            'headers' => [
+                'server-timing' => "processing;dur=55\ncfExtPri",
+                'set-cookie' => ['a=1', 'b=2'],
+            ],
+            'body' => '{"ok":true}',
+        ]),
+    );
+
+    $response = $sender->send(makePendingRequest());
+
+    expect($response->headers()->get('server-timing'))->toBe(['processing;dur=55', 'cfExtPri'])
+        ->and($response->headers()->get('set-cookie'))->toBe(['a=1', 'b=2'])
+        ->and($response->json('ok'))->toBeTrue();
 });

@@ -12,7 +12,7 @@ A [Saloon](https://docs.saloon.dev) `Sender` that dispatches requests through a 
 ## Requirements
 
 - PHP 8.2+
-- [Saloon v3](https://docs.saloon.dev)
+- [Saloon v3 or v4](https://docs.saloon.dev)
 - Node.js 18+
 
 ## Installation
@@ -44,6 +44,8 @@ The service binds to `127.0.0.1` (loopback only) by default and is not reachable
 |----------|---------------|------------------------------------|
 | `PORT`   | `3000`        | Port the service listens on        |
 | `HOST`   | `127.0.0.1`   | Interface to bind — keep as loopback unless behind a trusted internal network |
+| `HEADLESS` | `1`         | Set to `0` to run a visible browser |
+| `CHALLENGE_TIMEOUT_MS` | `30000` | How long to wait for a Cloudflare challenge to clear before failing |
 
 ## Configuration
 

@@ -52,7 +52,8 @@ class PlaywrightSender implements Sender
 
         $serviceResponse = $this->guzzle->post($this->config->serviceUrl.'/navigate', [
             'json' => array_filter([
-                'url' => (string) $pendingRequest->getUrl(),
+                // The PSR request's URI carries the query string; PendingRequest::getUrl() does not.
+                'url' => (string) $psrRequest->getUri(),
                 'method' => $pendingRequest->getMethod()->value,
                 'headers' => $this->flattenHeaders($pendingRequest->headers()->all()),
                 'mode' => $this->config->responseMode,
@@ -63,7 +64,7 @@ class PlaywrightSender implements Sender
         $data = json_decode((string) $serviceResponse->getBody(), true);
 
         $status = is_array($data) ? (int) ($data['status'] ?? 200) : 200;
-        $headers = is_array($data) && is_array($data['headers'] ?? null) ? $data['headers'] : [];
+        $headers = is_array($data) && is_array($data['headers'] ?? null) ? $this->splitHeaders($data['headers']) : [];
         $body = is_array($data)
             ? match ($this->config->responseMode) {
                 'body' => (string) ($data['body'] ?? ''),
@@ -150,6 +151,24 @@ class PlaywrightSender implements Sender
             flock($lock, LOCK_UN);
             fclose($lock);
         }
+    }
+
+    /**
+     * Playwright joins repeated response headers with newlines, which PSR-7 rejects; split them back into
+     * one value per line.
+     *
+     * @param  array<string, mixed>  $headers
+     * @return array<string, list<string>>
+     */
+    private function splitHeaders(array $headers): array
+    {
+        return array_map(
+            fn (mixed $value) => array_values(array_filter(
+                array_merge(...array_map(fn (mixed $line) => preg_split('/\r?\n/', (string) $line), (array) $value)),
+                fn (string $line) => $line !== '',
+            )),
+            $headers,
+        );
     }
 
     /**
