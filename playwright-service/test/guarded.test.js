@@ -5,7 +5,9 @@
  * as public in a test (only the test passes it); the other loopback address, and every literal the ticket names,
  * stays refused. Each refusal is proved by the refused server's own connection count: it heard nothing.
  *
- * GUARD_HEADED=1 runs the guarded browser headed (the WebRTC case is run that way as well).
+ * GUARD_HEADED=1 runs the guarded browser headed (the WebRTC case is run that way as well). GUARD_CHANNEL=chrome or
+ * GUARD_CHANNEL=chromium runs it on that browser alone, with no fallback (the default is the service's own: Chrome,
+ * then Chromium). Both are read here, by the test, and passed to the constructor; the service reads neither.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -27,7 +29,13 @@ const nonPublicOutbound = (proxy) => proxy.outbound.filter((o) => !isPublicAddre
 chromium.use(StealthPlugin());
 
 const headed = process.env.GUARD_HEADED === '1';
-const guardedBrowser = new GuardedBrowser({ chromium, headless: !headed });
+const channel = process.env.GUARD_CHANNEL ?? null;
+if (channel !== null && channel !== 'chrome' && channel !== 'chromium') {
+    throw new Error(`GUARD_CHANNEL must be chrome or chromium, not ${channel}`);
+}
+const guardedBrowser = new GuardedBrowser({ chromium, headless: !headed, ...(channel ? { channels: [channel] } : {}) });
+const display = headed ? 'headed' : 'headless';
+let browserLabel = 'not launched';
 
 const PUBLIC4 = { proxy: { publicForTest: '127.0.0.1' } };
 const PUBLIC6 = { proxy: { publicForTest: '::1' } };
@@ -132,6 +140,16 @@ test.before(async () => {
 test.after(async () => {
     await guardedBrowser.close();
     await Promise.all(Object.values(fx).map((server) => server.close()));
+});
+
+test('the guarded browser is the one asked for', async () => {
+    const { channel: launched, version } = await guardedBrowser.describe();
+    browserLabel = `${launched} ${version}, ${display}`;
+    console.log(`guarded browser: ${browserLabel}${channel ? '' : ' (the default order: chrome, then chromium)'}`);
+
+    if (channel) {
+        assert.equal(launched, channel);
+    }
 });
 
 /** Run a guarded request, keeping the proxy for inspection. */
@@ -432,7 +450,7 @@ const gatherScript = `
     await page.evaluate((c) => { document.body.dataset.candidates = JSON.stringify(c); }, candidates);
 `;
 
-test(`WebRTC: the STUN and TURN servers hear nothing from a guarded page (${headed ? 'headed' : 'headless'})`, async () => {
+test(`WebRTC: the STUN and TURN servers hear nothing from a guarded page (${channel ?? 'default channel'}, ${display})`, async () => {
     // The listeners are on 127.0.0.1, which this test does not count as public; the page is on ::1, which it does.
     const probe = await webrtcProbe(async (udpPort, tcpPort) => {
         const url = fx.allowed6.url(`/webrtc?host=127.0.0.1&udp=${udpPort}&tcp=${tcpPort}`);
@@ -441,7 +459,7 @@ test(`WebRTC: the STUN and TURN servers hear nothing from a guarded page (${head
 
     assert.equal(probe.error, undefined);
     const candidates = JSON.parse(/data-candidates="([^"]*)"/.exec(probe.result.html)?.[1]?.replace(/&quot;/g, '"') ?? '[]');
-    console.log(`guarded WebRTC (${headed ? 'headed' : 'headless'}): candidates ${JSON.stringify(candidates)}, ` +
+    console.log(`guarded WebRTC (${browserLabel}): candidates ${JSON.stringify(candidates)}, ` +
         `udp datagrams ${probe.datagrams}, tcp connections ${probe.connections}, blocked ${probe.result.blocked}`);
 
     assert.equal(probe.datagrams, 0, 'the UDP listener heard the browser');
@@ -451,7 +469,8 @@ test(`WebRTC: the STUN and TURN servers hear nothing from a guarded page (${head
 });
 
 test('WebRTC control: without the guard the same page does reach the listeners (so the probe can hear)', async (t) => {
-    const plain = await chromium.launch({ headless: !headed });
+    // The same browser as the guarded one, without the guard.
+    const plain = await chromium.launch({ headless: !headed, ...(channel === 'chromium' ? {} : { channel: 'chrome' }) });
     t.after(() => plain.close());
 
     const probe = await webrtcProbe(async (udpPort, tcpPort) => {
@@ -465,7 +484,7 @@ test('WebRTC control: without the guard the same page does reach the listeners (
         return { candidates };
     }, '127.0.0.1');
 
-    console.log(`unguarded WebRTC control: candidates ${JSON.stringify(probe.candidates)}, ` +
+    console.log(`unguarded WebRTC control (${channel ?? 'chrome'}, ${display}): candidates ${JSON.stringify(probe.candidates)}, ` +
         `udp datagrams ${probe.datagrams}, tcp connections ${probe.connections}`);
     assert.ok(probe.datagrams > 0 || probe.connections > 0, 'the control heard nothing: the probe cannot tell');
 });

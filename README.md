@@ -323,4 +323,6 @@ $result = $connector->send(new MyRequest())->dto();
 The package's own tests: `composer test` for PHP, and `yarn test` in `playwright-service/` for the service, which
 runs a real headless browser against local fixture servers (it needs the browser installed, `openssl` for a
 throwaway certificate, and PHP with this package's `vendor/` for the test against the older service).
-`GUARD_HEADED=1 yarn test` runs the guarded browser headed.
+`GUARD_HEADED=1 yarn test` runs the guarded browser headed, and `GUARD_CHANNEL=chrome` or `GUARD_CHANNEL=chromium`
+runs it on that browser alone, with no fallback; the output names the browser and its version. Both are read by
+the tests only.

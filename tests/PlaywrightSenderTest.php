@@ -393,7 +393,8 @@ function makeConfiguredRequest(array $config): PendingRequest
 function makeRecordingGuzzle(array $responses, array &$sent): Client
 {
     $stack = HandlerStack::create(new MockHandler($responses));
-    $stack->push(function (callable $handler) use (&$sent) {
+    // At the bottom of the stack, under Guzzle's redirect middleware, so a followed redirect is recorded too.
+    $stack->unshift(function (callable $handler) use (&$sent) {
         return function (RequestInterface $request, array $options) use ($handler, &$sent) {
             $sent[] = $request;
 
@@ -521,6 +522,23 @@ describe('block_private_hosts', function () {
         expect($sent)->toHaveCount(1)
             ->and($sent[0]->getUri()->getPath())->toBe('/navigate-guarded');
     });
+
+    it('follows no redirect from the service, so the payload never reaches /navigate', function (int $status) {
+        $sent = [];
+        $sender = new PlaywrightSender(guzzle: makeRecordingGuzzle([
+            new GuzzleResponse($status, ['Location' => '/navigate'], ''),
+            new GuzzleResponse(200, [], json_encode(['status' => 200, 'headers' => [], 'html' => 'opened unguarded'])),
+        ], $sent));
+
+        expect(fn () => $sender->send(makeConfiguredRequest(['block_private_hosts' => true])))
+            ->toThrow(GuardedNavigationFailed::class, "The guarded navigation failed ({$status})");
+
+        expect($sent)->toHaveCount(1)
+            ->and($sent[0]->getUri()->getPath())->toBe('/navigate-guarded');
+    })->with([
+        '307 Temporary Redirect' => [307],
+        '308 Permanent Redirect' => [308],
+    ]);
 
     it('throws on an answer with no blocked field', function () {
         $sent = [];

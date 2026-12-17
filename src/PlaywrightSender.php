@@ -73,6 +73,9 @@ class PlaywrightSender implements Sender
 
         if ($guarded) {
             $options['http_errors'] = false;
+            // A redirect from the service (307/308 keep the method and body) would replay the payload onto any
+            // address it names, /navigate included, before the answer is read. The guarded call follows none.
+            $options['allow_redirects'] = false;
         }
 
         $serviceResponse = $this->guzzle->post(

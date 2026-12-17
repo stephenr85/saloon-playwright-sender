@@ -42,12 +42,25 @@ class GuardError extends Error {
  */
 class GuardedBrowser {
     /**
-     * @param {{chromium: import('playwright').BrowserType, headless?: boolean}} options
+     * @param {object} options
+     * @param {import('playwright').BrowserType} options.chromium
+     * @param {boolean} [options.headless]
+     * @param {Array<'chrome'|'chromium'>} [options.channels] Which browsers to try, in order. Only the tests pass
+     *     it, to run on one of them alone; the service uses the default, Chrome then Playwright's Chromium.
      */
-    constructor({ chromium, headless = process.env.PLAYWRIGHT_HEADLESS === 'true' }) {
+    constructor({ chromium, headless = process.env.PLAYWRIGHT_HEADLESS === 'true', channels = ['chrome', 'chromium'] }) {
         this.chromium = chromium;
         this.headless = headless;
+        this.channels = channels;
         this.launching = null;
+    }
+
+    /** Which browser was launched and its version, e.g. `{channel: 'chrome', version: '147.0.7727.15'}`. */
+    async describe() {
+        await this.get();
+        const launched = await this.launching;
+
+        return { channel: launched.channel, version: launched.browser.version() };
     }
 
     /** @returns {Promise<import('playwright').Browser>} */
@@ -82,11 +95,14 @@ class GuardedBrowser {
         const options = { headless: this.headless, args: [...LAUNCH_ARGS, WEBRTC_POLICY_ARG] };
         let lastError;
 
-        for (const channel of ['chrome', undefined]) {
+        for (const channel of this.channels) {
             const profile = makeProfile();
 
             try {
-                const persistent = await this.chromium.launchPersistentContext(profile, channel ? { ...options, channel } : options);
+                const persistent = await this.chromium.launchPersistentContext(
+                    profile,
+                    channel === 'chrome' ? { ...options, channel } : options,
+                );
                 const browser = persistent.browser();
 
                 if (!browser) {
@@ -94,14 +110,14 @@ class GuardedBrowser {
                     throw new Error('the guarded browser gave no Browser to open fresh contexts in');
                 }
 
-                return { browser, profile, defaultContext: persistent };
+                return { browser, profile, defaultContext: persistent, channel };
             } catch (err) {
                 removeProfile(profile);
                 lastError = err;
             }
         }
 
-        throw lastError;
+        throw lastError ?? new Error('the guarded browser has no channel to launch');
     }
 
     /**
