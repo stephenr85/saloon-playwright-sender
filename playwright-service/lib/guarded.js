@@ -58,7 +58,11 @@ class GuardedBrowser {
                     if (this.launching === launching) {
                         this.launching = null;
                     }
-                    removeProfile(launched.profile);
+                    // A browser that went away by itself (a crash): its process may still be writing the profile
+                    // for a moment. close() removes it itself once the process has exited.
+                    if (!launched.closing) {
+                        setTimeout(() => removeProfile(launched.profile), 2000).unref();
+                    }
                 });
 
                 return launched;
@@ -90,7 +94,7 @@ class GuardedBrowser {
                     throw new Error('the guarded browser gave no Browser to open fresh contexts in');
                 }
 
-                return { browser, profile };
+                return { browser, profile, defaultContext: persistent };
             } catch (err) {
                 removeProfile(profile);
                 lastError = err;
@@ -98,6 +102,16 @@ class GuardedBrowser {
         }
 
         throw lastError;
+    }
+
+    /**
+     * The contexts open for requests: every context of the browser but the persistent launch's own default one,
+     * which no request uses. For the tests, which check that none outlives its request.
+     */
+    async requestContexts() {
+        const launched = await this.get().then(() => this.launching);
+
+        return launched.browser.contexts().filter((context) => context !== launched.defaultContext);
     }
 
     async close() {
@@ -108,7 +122,9 @@ class GuardedBrowser {
             const launched = await launching.catch(() => null);
 
             if (launched) {
-                await launched.browser.close();
+                // Closing the persistent context waits for the browser process to exit, so the profile is free.
+                launched.closing = true;
+                await launched.defaultContext.close();
                 removeProfile(launched.profile);
             }
         }
@@ -123,8 +139,16 @@ function makeProfile() {
     return profile;
 }
 
+/**
+ * Never throws: it runs from a 'disconnected' handler, where Chrome may still be writing into the profile, and an
+ * exception there would take the service down. A profile that cannot go is left in the temp directory and said so.
+ */
 function removeProfile(profile) {
-    fs.rmSync(profile, { recursive: true, force: true });
+    try {
+        fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch (err) {
+        console.error(`guarded browser: could not remove its temporary profile ${profile}: ${err.message}`);
+    }
 }
 
 /** Refuse a first address that is not http or https, before anything is opened. */

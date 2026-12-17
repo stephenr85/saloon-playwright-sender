@@ -145,8 +145,7 @@ async function guarded(request, testOptions = PUBLIC4) {
 
 /** Nothing outlives a request: the guarded browser holds no context afterwards. */
 async function assertNoContextLeft() {
-    const browser = await guardedBrowser.get();
-    assert.equal(browser.contexts().length, 0, 'a guarded context outlived its request');
+    assert.equal((await guardedBrowser.requestContexts()).length, 0, 'a guarded context outlived its request');
 }
 
 function assertSilent(...servers) {
