@@ -287,7 +287,11 @@ class PlaywrightSender implements Sender
             $split = [];
 
             foreach ($values as $single) {
-                foreach (preg_split('/\r\n|\r|\n/', (string) $single) as $part) {
+                // preg_split returns false only on a regex failure, which this pattern does not have; were it to,
+                // the value is kept whole as one part.
+                $parts = preg_split('/\r\n|\r|\n/', (string) $single);
+
+                foreach ($parts === false ? [(string) $single] : $parts as $part) {
                     $part = trim($part);
 
                     if ($part !== '') {
