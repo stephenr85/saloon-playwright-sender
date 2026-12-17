@@ -1037,7 +1037,7 @@ playwright-extra@^4.3.6:
   dependencies:
     debug "^4.3.4"
 
-playwright@^1.45.0:
+playwright@^1.60.0:
   version "1.60.0"
   resolved "https://registry.yarnpkg.com/playwright/-/playwright-1.60.0.tgz#89710863a51f21112633ef8b6b182594d3bfd7b5"
   integrity sha512-hheHdokM8cdqCb0lcE3s+zT4t4W+vvjpGxsZlDnikarzx8tSzMebh3UiFtgqwFwnTnjYQcsyMF8ei2mCO/tpeA==
