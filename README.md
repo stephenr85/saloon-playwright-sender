@@ -280,8 +280,9 @@ The sender then sends it to the service's `POST /navigate-guarded` instead of `/
   answer cannot change it. It refuses loopback, the private and shared ranges, link-local and metadata addresses,
   unique local, multicast, reserved and documentation ranges, and IPv4 addresses written inside IPv6 ones;
 - limits WebRTC to TCP through that proxy (`disable_non_proxied_udp`), so a STUN or TURN server is judged like
-  anything else. It is set as a preference in the temporary profile, because Chrome and headed Chromium ignore the
-  `--force-webrtc-ip-handling-policy` switch, and as that switch too, which the headless shell honours;
+  anything else. Chrome ignores the `--force-webrtc-ip-handling-policy` switch (headed Chromium does too); what
+  holds is the `webrtc.ip_handling_policy` preference, written into the temporary profile. The switch is passed as
+  well, for Playwright's headless shell, the fallback when Chrome cannot launch;
 - closes the context, its popups and the proxy before it answers, and answers with `final_url` (the page's address
   when the work was done) and `blocked` (how many connections the proxy refused).
 

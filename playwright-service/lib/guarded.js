@@ -8,10 +8,13 @@ const { LAUNCH_ARGS, CONTEXT_OPTIONS, navigatePage } = require('./navigate');
  * WebRTC may then use only TCP through the proxy, which judges it like any other connection: no UDP leaves the
  * browser for a STUN or TURN server, and no host candidate is gathered.
  *
- * Two ways of saying it, because each browser honours only one. The switch holds in Playwright's headless shell, but
- * Chrome and headed Chromium ignore it (measured with Chrome 147 and Chromium 147, 2026-12-17). The profile
- * preference holds in Chrome and Chromium, headed and headless, and in every fresh context of that browser. So the
- * guarded browser runs on a temporary profile holding the preference, and carries the switch as well.
+ * The profile preference is what holds: Chrome ignores the --force-webrtc-ip-handling-policy switch, headless and
+ * headed, and so does headed Chromium (measured with Chrome 147 and Chromium 147, 2026-12-17), while the preference
+ * held in Chrome headless and headed and in every fresh context opened from it. So the guarded browser runs on a
+ * temporary profile holding the preference.
+ *
+ * The switch stays for one case: when Chrome cannot launch, headless falls back to Playwright's headless shell,
+ * which does honour the switch and in which the preference was not measured.
  */
 const WEBRTC_POLICY = 'disable_non_proxied_udp';
 const WEBRTC_POLICY_ARG = `--force-webrtc-ip-handling-policy=${WEBRTC_POLICY}`;
