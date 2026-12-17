@@ -9,6 +9,8 @@ use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Promise\PromiseInterface;
 use GuzzleHttp\Psr7\HttpFactory;
 use GuzzleHttp\Psr7\Response as GuzzleResponse;
+use Psr\Http\Message\ResponseInterface;
+use Rushing\SaloonPlaywright\Exceptions\GuardedNavigationFailed;
 use Saloon\Contracts\Sender;
 use Saloon\Data\FactoryCollection;
 use Saloon\Http\PendingRequest;
@@ -53,7 +55,11 @@ class PlaywrightSender implements Sender
         /** @var string|null $challengeScript */
         $challengeScript = $pendingRequest->config()->get('challenge_script');
 
-        $serviceResponse = $this->guzzle->post($this->config->serviceUrl.'/navigate', [
+        // A guarded request goes to an endpoint of its own: an older service has no such route and answers 404
+        // without opening the page, where it would ignore an unknown field on /navigate and open it.
+        $guarded = $pendingRequest->config()->get('block_private_hosts') === true;
+
+        $options = [
             'json' => array_filter([
                 // The PSR request's URI carries the query string; PendingRequest::getUrl() does not.
                 'url' => (string) $psrRequest->getUri(),
@@ -63,14 +69,32 @@ class PlaywrightSender implements Sender
                 'script' => $script,
                 'challenge_script' => $challengeScript,
             ], fn (mixed $v) => $v !== null),
-        ]);
+        ];
 
-        $data = json_decode((string) $serviceResponse->getBody(), true);
+        if ($guarded) {
+            $options['http_errors'] = false;
+        }
+
+        $serviceResponse = $this->guzzle->post(
+            $this->config->serviceUrl.($guarded ? '/navigate-guarded' : '/navigate'),
+            $options,
+        );
+
+        $data = $guarded
+            ? $this->readGuardedAnswer($serviceResponse)
+            : json_decode((string) $serviceResponse->getBody(), true);
 
         $status = is_array($data) ? (int) ($data['status'] ?? 200) : 200;
         $headers = is_array($data) && is_array($data['headers'] ?? null)
             ? $this->normalizeResponseHeaders($data['headers'])
             : [];
+
+        if ($guarded) {
+            // Read in Node, after the page was done: the page's server cannot set these.
+            $headers = $this->withoutHeaders($headers, ['X-Playwright-Final-Url', 'X-Playwright-Blocked']);
+            $headers['X-Playwright-Final-Url'] = (string) $data['final_url'];
+            $headers['X-Playwright-Blocked'] = (string) $data['blocked'];
+        }
         $body = is_array($data)
             ? match ($this->config->responseMode) {
                 'body' => (string) ($data['body'] ?? ''),
@@ -93,6 +117,56 @@ class PlaywrightSender implements Sender
     public function sendAsync(PendingRequest $pendingRequest): PromiseInterface
     {
         return Create::promiseFor($this->send($pendingRequest));
+    }
+
+    /**
+     * The guarded endpoint's answer, or an exception. It fails closed: a 404 (a service older than the guard), any
+     * other error, and an answer without `blocked` and `final_url` all throw, and nothing falls back to /navigate.
+     *
+     * @return array<string, mixed> with `final_url` a string and `blocked` an int
+     */
+    private function readGuardedAnswer(ResponseInterface $serviceResponse): array
+    {
+        $statusCode = $serviceResponse->getStatusCode();
+        $data = json_decode((string) $serviceResponse->getBody(), true);
+
+        if ($statusCode === 404) {
+            throw new GuardedNavigationFailed(
+                "The Playwright service at {$this->config->serviceUrl} has no /navigate-guarded endpoint; ".
+                'update it before sending requests with block_private_hosts.',
+            );
+        }
+
+        if ($statusCode !== 200) {
+            $error = is_array($data) && is_string($data['error'] ?? null) ? $data['error'] : 'no error given';
+
+            throw new GuardedNavigationFailed("The guarded navigation failed ({$statusCode}): {$error}");
+        }
+
+        if (! is_array($data) || ! is_int($data['blocked'] ?? null) || ! is_string($data['final_url'] ?? null)) {
+            throw new GuardedNavigationFailed(
+                'The Playwright service answered a guarded request without its blocked and final_url fields.',
+            );
+        }
+
+        /** @var array<string, mixed> $data */
+        return $data;
+    }
+
+    /**
+     * @param  array<string, string|string[]>  $headers
+     * @param  list<string>  $names
+     * @return array<string, string|string[]>
+     */
+    private function withoutHeaders(array $headers, array $names): array
+    {
+        $drop = array_map('strtolower', $names);
+
+        return array_filter(
+            $headers,
+            fn (string $name) => ! in_array(strtolower($name), $drop, true),
+            ARRAY_FILTER_USE_KEY,
+        );
     }
 
     private function ensureServiceRunning(): void

@@ -246,6 +246,59 @@ After the script runs, the service waits for the page to finish loading and retu
 
 Both `playwright_script` and `challenge_script` are executed server-side via `new Function()`. The Node service binds to `127.0.0.1` by default precisely because of this — scripts should always originate from your PHP application code, never from external user input.
 
+## Pages you do not trust: `block_private_hosts`
+
+A page someone else chose can try to make the browser read your own network: a redirect, a script navigation, or
+the page's own `fetch`, image, iframe, WebSocket or popup aimed at `localhost`, a private range or a cloud metadata
+address, with what comes back written into the DOM you then read. Set `block_private_hosts` on such a request:
+
+```php
+class MenuPageRequest extends Request
+{
+    protected Method $method = Method::GET;
+
+    public function resolveEndpoint(): string
+    {
+        return '/menu';
+    }
+
+    public function defaultConfig(): array
+    {
+        return ['block_private_hosts' => true];
+    }
+}
+```
+
+The sender then sends it to the service's `POST /navigate-guarded` instead of `/navigate`. That endpoint:
+
+- refuses a URL that is not `http` or `https` before opening anything;
+- opens the page in a fresh context of a second browser (launched on first use, without the saved profile, so the
+  page shares no cookies or clearances), with service workers blocked;
+- sends every connection that context makes, redirects, subrequests, popups, WebSockets and the body refetch
+  included, through a proxy the service runs for this one request. The proxy resolves each host itself, refuses it
+  unless every address it has is globally routable unicast, and connects to the address it checked, so a second DNS
+  answer cannot change it. It refuses loopback, the private and shared ranges, link-local and metadata addresses,
+  unique local, multicast, reserved and documentation ranges, and IPv4 addresses written inside IPv6 ones;
+- launches the browser with WebRTC limited to TCP through that proxy (`disable_non_proxied_udp`), so a STUN or TURN
+  server is judged like anything else;
+- closes the context, its popups and the proxy before it answers, and answers with `final_url` (the page's address
+  when the work was done) and `blocked` (how many connections the proxy refused).
+
+The sender gives those two to PHP as the response headers `X-Playwright-Final-Url` and `X-Playwright-Blocked`,
+replacing any header of that name the page's server sent. It fails closed: a service without `/navigate-guarded`
+(older than this option) answers 404 without opening the page, and the sender throws
+`Rushing\SaloonPlaywright\Exceptions\GuardedNavigationFailed`, as it does on any error or on an answer without
+those fields. It never falls back to `/navigate`. With the option off, nothing changes.
+
+What it does not cover:
+
+- **A service on this machine reached by its own public address.** If the host has a public address and something
+  listens on it, a page can reach that; the proxy judges addresses, not which machine owns them. Bind local services
+  to loopback, or firewall them.
+- **Ports.** Any port on a public address is allowed.
+- **What the page says.** A public page can still lie in its own content; the guard only decides where the browser
+  may connect.
+
 ## Testing
 
 `PlaywrightSender` works with Saloon's `MockClient` — no Node service needed for tests:
@@ -264,3 +317,8 @@ $connector->withMockClient(new MockClient([
 
 $result = $connector->send(new MyRequest())->dto();
 ```
+
+The package's own tests: `composer test` for PHP, and `yarn test` in `playwright-service/` for the service, which
+runs a real headless browser against local fixture servers (it needs the browser installed, `openssl` for a
+throwaway certificate, and PHP with this package's `vendor/` for the test against the older service).
+`GUARD_HEADED=1 yarn test` runs the guarded browser headed.

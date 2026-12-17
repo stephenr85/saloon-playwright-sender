@@ -7,6 +7,7 @@ use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Response as GuzzleResponse;
 use Psr\Http\Message\RequestInterface;
+use Rushing\SaloonPlaywright\Exceptions\GuardedNavigationFailed;
 use Rushing\SaloonPlaywright\PlaywrightSender;
 use Rushing\SaloonPlaywright\PlaywrightServiceConfig;
 use Saloon\Data\FactoryCollection;
@@ -337,4 +338,232 @@ describe('PlaywrightSender', function () {
 
         expect($response->status())->toBe(200);
     });
+});
+
+// ---------------------------------------------------------------------------
+// block_private_hosts
+// ---------------------------------------------------------------------------
+
+/**
+ * A pending request whose config carries the given values.
+ *
+ * @param  array<string, mixed>  $config
+ */
+function makeConfiguredRequest(array $config): PendingRequest
+{
+    $connector = new class ('https://menus.example') extends Connector {
+        public function __construct(private string $base)
+        {
+        }
+
+        public function resolveBaseUrl(): string
+        {
+            return $this->base;
+        }
+    };
+
+    $request = new class ($config) extends Request {
+        protected Method $method = Method::GET;
+
+        /** @param array<string, mixed> $config */
+        public function __construct(private array $settings)
+        {
+        }
+
+        public function resolveEndpoint(): string
+        {
+            return '/menu';
+        }
+
+        public function defaultConfig(): array
+        {
+            return $this->settings;
+        }
+    };
+
+    return new PendingRequest($connector, $request);
+}
+
+/**
+ * A Guzzle client that answers each call with the next response and records every request it was sent.
+ *
+ * @param  list<GuzzleResponse>  $responses
+ * @param  list<RequestInterface>  $sent
+ */
+function makeRecordingGuzzle(array $responses, array &$sent): Client
+{
+    $handlers = array_map(
+        fn (GuzzleResponse $response) => function (RequestInterface $request) use (&$sent, $response) {
+            $sent[] = $request;
+
+            return $response;
+        },
+        $responses,
+    );
+
+    return new Client(['handler' => HandlerStack::create(new MockHandler($handlers))]);
+}
+
+describe('block_private_hosts', function () {
+    it('changes nothing with the option off: same endpoint, same payload, no added headers', function () {
+        $sent = [];
+        $answer = new GuzzleResponse(200, [], json_encode([
+            'status' => 200,
+            'headers' => ['content-type' => 'text/html'],
+            'html' => '<html>menu</html>',
+            'body' => null,
+        ]));
+
+        foreach ([[], ['block_private_hosts' => false]] as $config) {
+            $sent = [];
+            $sender = new PlaywrightSender(guzzle: makeRecordingGuzzle([$answer], $sent));
+            $response = $sender->send(makeConfiguredRequest($config));
+
+            expect($sent)->toHaveCount(1)
+                ->and($sent[0]->getUri()->getPath())->toBe('/navigate')
+                ->and(json_decode((string) $sent[0]->getBody(), true))->toBe([
+                    'url' => 'https://menus.example/menu',
+                    'method' => 'GET',
+                    'headers' => [],
+                    'mode' => 'html',
+                ])
+                ->and($response->body())->toBe('<html>menu</html>')
+                ->and($response->header('X-Playwright-Final-Url'))->toBeNull()
+                ->and($response->header('X-Playwright-Blocked'))->toBeNull();
+        }
+    });
+
+    it('sends a guarded request to /navigate-guarded with the same fields', function () {
+        $sent = [];
+        $sender = new PlaywrightSender(guzzle: makeRecordingGuzzle([
+            new GuzzleResponse(200, [], json_encode([
+                'status' => 200,
+                'headers' => [],
+                'html' => '<html>menu</html>',
+                'body' => null,
+                'final_url' => 'https://menus.example/menu',
+                'blocked' => 0,
+            ])),
+        ], $sent));
+
+        $sender->send(makeConfiguredRequest(['block_private_hosts' => true, 'playwright_script' => 'await 1;']));
+
+        expect($sent)->toHaveCount(1)
+            ->and($sent[0]->getUri()->getPath())->toBe('/navigate-guarded')
+            ->and(json_decode((string) $sent[0]->getBody(), true))->toBe([
+                'url' => 'https://menus.example/menu',
+                'method' => 'GET',
+                'headers' => [],
+                'mode' => 'html',
+                'script' => 'await 1;',
+            ]);
+    });
+
+    it('gives final_url and blocked to PHP as headers, over any the page server sent', function () {
+        $sent = [];
+        $sender = new PlaywrightSender(guzzle: makeRecordingGuzzle([
+            new GuzzleResponse(200, [], json_encode([
+                'status' => 200,
+                'headers' => [
+                    'content-type' => 'text/html',
+                    'x-playwright-final-url' => 'https://forged.example/',
+                    'X-PLAYWRIGHT-BLOCKED' => '0',
+                ],
+                'html' => '<html>menu</html>',
+                'body' => null,
+                'final_url' => 'https://menus.example/menu?from=redirect',
+                'blocked' => 3,
+            ])),
+        ], $sent));
+
+        $response = $sender->send(makeConfiguredRequest(['block_private_hosts' => true]));
+        $headers = array_change_key_case($response->headers()->all());
+
+        expect($response->header('X-Playwright-Final-Url'))->toBe('https://menus.example/menu?from=redirect')
+            ->and($response->header('X-Playwright-Blocked'))->toBe('3')
+            ->and($headers['x-playwright-final-url'])->toBe('https://menus.example/menu?from=redirect')
+            ->and($headers['x-playwright-blocked'])->toBe('3')
+            ->and($response->header('content-type'))->toBe('text/html');
+    });
+
+    it('reads the raw body under the guard in body mode', function () {
+        $sent = [];
+        $sender = new PlaywrightSender(
+            config: new PlaywrightServiceConfig(responseMode: 'body'),
+            guzzle: makeRecordingGuzzle([
+                new GuzzleResponse(200, [], json_encode([
+                    'status' => 200,
+                    'headers' => [],
+                    'html' => null,
+                    'body' => '{"menu":[]}',
+                    'final_url' => 'https://menus.example/menu',
+                    'blocked' => 0,
+                ])),
+            ], $sent),
+        );
+
+        $response = $sender->send(makeConfiguredRequest(['block_private_hosts' => true]));
+
+        expect($response->body())->toBe('{"menu":[]}')
+            ->and($response->header('X-Playwright-Blocked'))->toBe('0');
+    });
+
+    it('throws, and does not fall back to /navigate, when the service has no guarded endpoint', function () {
+        $sent = [];
+        $sender = new PlaywrightSender(guzzle: makeRecordingGuzzle([
+            new GuzzleResponse(404, ['content-type' => 'text/html'], 'Cannot POST /navigate-guarded'),
+            new GuzzleResponse(200, [], json_encode(['status' => 200, 'headers' => [], 'html' => 'opened'])),
+        ], $sent));
+
+        expect(fn () => $sender->send(makeConfiguredRequest(['block_private_hosts' => true])))
+            ->toThrow(GuardedNavigationFailed::class, 'has no /navigate-guarded endpoint');
+
+        expect($sent)->toHaveCount(1)
+            ->and($sent[0]->getUri()->getPath())->toBe('/navigate-guarded');
+    });
+
+    it('throws on an answer with no blocked field', function () {
+        $sent = [];
+        $sender = new PlaywrightSender(guzzle: makeRecordingGuzzle([
+            new GuzzleResponse(200, [], json_encode([
+                'status' => 200,
+                'headers' => [],
+                'html' => '<html></html>',
+                'final_url' => 'https://menus.example/menu',
+            ])),
+        ], $sent));
+
+        expect(fn () => $sender->send(makeConfiguredRequest(['block_private_hosts' => true])))
+            ->toThrow(GuardedNavigationFailed::class, 'without its blocked and final_url fields');
+    });
+
+    it('throws on an answer with no final_url field', function () {
+        $sent = [];
+        $sender = new PlaywrightSender(guzzle: makeRecordingGuzzle([
+            new GuzzleResponse(200, [], json_encode([
+                'status' => 200,
+                'headers' => [],
+                'html' => '<html></html>',
+                'blocked' => 0,
+            ])),
+        ], $sent));
+
+        expect(fn () => $sender->send(makeConfiguredRequest(['block_private_hosts' => true])))
+            ->toThrow(GuardedNavigationFailed::class);
+    });
+
+    it('throws with the service error when the guarded request fails or is refused', function (int $code, string $error) {
+        $sent = [];
+        $sender = new PlaywrightSender(guzzle: makeRecordingGuzzle([
+            new GuzzleResponse($code, [], json_encode(['error' => $error])),
+        ], $sent));
+
+        expect(fn () => $sender->send(makeConfiguredRequest(['block_private_hosts' => true])))
+            ->toThrow(GuardedNavigationFailed::class, $error);
+
+        expect($sent)->toHaveCount(1);
+    })->with([
+        'a refused URL' => [400, 'refused: file: is not http or https'],
+        'a proxy that cannot start' => [500, 'listen EADDRINUSE: address already in use 127.0.0.1:1'],
+    ]);
 });
