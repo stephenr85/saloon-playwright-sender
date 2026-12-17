@@ -392,16 +392,16 @@ function makeConfiguredRequest(array $config): PendingRequest
  */
 function makeRecordingGuzzle(array $responses, array &$sent): Client
 {
-    $handlers = array_map(
-        fn (GuzzleResponse $response) => function (RequestInterface $request) use (&$sent, $response) {
+    $stack = HandlerStack::create(new MockHandler($responses));
+    $stack->push(function (callable $handler) use (&$sent) {
+        return function (RequestInterface $request, array $options) use ($handler, &$sent) {
             $sent[] = $request;
 
-            return $response;
-        },
-        $responses,
-    );
+            return $handler($request, $options);
+        };
+    });
 
-    return new Client(['handler' => HandlerStack::create(new MockHandler($handlers))]);
+    return new Client(['handler' => $stack]);
 }
 
 describe('block_private_hosts', function () {
@@ -565,5 +565,27 @@ describe('block_private_hosts', function () {
     })->with([
         'a refused URL' => [400, 'refused: file: is not http or https'],
         'a proxy that cannot start' => [500, 'listen EADDRINUSE: address already in use 127.0.0.1:1'],
+    ]);
+});
+
+describe('block_private_hosts values', function () {
+    it('throws on a value that is not true, false or null, before anything is sent', function (mixed $value) {
+        $sent = [];
+        $sender = new PlaywrightSender(guzzle: makeRecordingGuzzle([
+            new GuzzleResponse(200, [], json_encode(['status' => 200, 'headers' => [], 'html' => 'opened'])),
+        ], $sent));
+
+        expect(fn () => $sender->send(makeConfiguredRequest(['block_private_hosts' => $value])))
+            ->toThrow(GuardedNavigationFailed::class, 'block_private_hosts must be true or false');
+
+        expect($sent)->toBe([]);
+    })->with([
+        'the integer 1' => [1],
+        'the string true' => ['true'],
+        'the string 1' => ['1'],
+        'the string false' => ['false'],
+        'the integer 0' => [0],
+        'an empty string' => [''],
+        'an array' => [[true]],
     ]);
 });

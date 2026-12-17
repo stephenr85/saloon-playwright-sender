@@ -13,7 +13,16 @@ const net = require('node:net');
 const { chromium } = require('playwright-extra');
 const StealthPlugin = require('puppeteer-extra-plugin-stealth');
 const { GuardedBrowser, GuardError, navigateGuarded } = require('../lib/guarded');
+const { isPublicAddress } = require('../lib/public-address');
+const { systemResolve } = require('../lib/guard-proxy');
 const { startServer, startUdp, startTcp, makeCertificate, freePort } = require('./helpers');
+
+/**
+ * The proxy's connections to addresses that are not public. The browser's own background traffic (Chrome talks to
+ * Google's public servers on its own) goes through the context's proxy too, so a test cannot ask for no connection
+ * at all; it asks for none to anywhere the guard exists to keep the page from.
+ */
+const nonPublicOutbound = (proxy) => proxy.outbound.filter((o) => !isPublicAddress(o.address));
 
 chromium.use(StealthPlugin());
 
@@ -238,7 +247,7 @@ for (const [host, publicForTest, servers] of literals) {
         assert.equal(error, undefined);
         assert.equal(result.status, 403);
         assert.ok(result.blocked >= 1);
-        assert.deepEqual(proxy.outbound, [], 'the proxy opened a connection');
+        assert.deepEqual(nonPublicOutbound(proxy), [], 'the proxy opened a connection to a non-public address');
         assertSilent(...servers());
         await assertNoContextLeft();
     });
@@ -263,7 +272,7 @@ test('https to a refused address is a refused CONNECT, and the server hears noth
 
     assert.ok(error, 'the navigation should fail');
     assert.ok(proxy.blocked >= 1);
-    assert.deepEqual(proxy.outbound, []);
+    assert.deepEqual(nonPublicOutbound(proxy), []);
     assertSilent(fx.tls6);
     await assertNoContextLeft();
 });
@@ -335,7 +344,11 @@ test('a name whose second lookup answers differently is refused on the second', 
         {
             proxy: {
                 publicForTest: '127.0.0.1',
+                // Only the test's own name is faked: the browser's background traffic still resolves for real.
                 resolve: async (host) => {
+                    if (host !== 'rebind.test') {
+                        return systemResolve(host);
+                    }
                     lookups.push(host);
                     return answers.shift() ?? ['::1'];
                 },
@@ -348,7 +361,7 @@ test('a name whose second lookup answers differently is refused on the second', 
     assert.ok(lookups.length >= 2, `lookups: ${lookups}`);
     assert.ok(result.blocked >= 1);
     assert.deepEqual(fx.lo4.hits.slice(hitsBefore), ['/rebind-page']);
-    assert.ok(proxy.outbound.every((o) => o.address === '127.0.0.1'), JSON.stringify(proxy.outbound));
+    assert.deepEqual(nonPublicOutbound(proxy).filter((o) => o.address !== '127.0.0.1'), [], JSON.stringify(proxy.outbound));
     assertSilent(fx.lo6);
     await assertNoContextLeft();
 });

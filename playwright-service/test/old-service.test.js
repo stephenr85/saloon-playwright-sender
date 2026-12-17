@@ -10,7 +10,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn, execFileSync } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const { startServer, freePort, sleep } = require('./helpers');
 
 const PHP = process.env.PHP_BINARY || 'php';
@@ -54,25 +55,26 @@ test.after(async () => {
     fs.rmSync(profile, { recursive: true, force: true });
 });
 
-function send(guarded) {
-    const out = execFileSync(PHP, [SEND, serviceUrl, page.url('/menu'), guarded ? '1' : '0'], {
+// Asynchronous on purpose: the page server runs in this process, and a synchronous child would stall it.
+async function send(guarded) {
+    const { stdout } = await promisify(execFile)(PHP, [SEND, serviceUrl, page.url('/menu'), guarded ? '1' : '0'], {
         env: { ...process.env, XDEBUG_MODE: 'off' },
         encoding: 'utf8',
     });
 
-    return JSON.parse(out.trim().split('\n').pop());
+    return JSON.parse(stdout.trim().split('\n').pop());
 }
 
-test('against the old service the guarded sender throws, and the page server hears nothing', () => {
-    const outcome = send(true);
+test('against the old service the guarded sender throws, and the page server hears nothing', async () => {
+    const outcome = await send(true);
 
     assert.equal(outcome.threw, 'Rushing\\SaloonPlaywright\\Exceptions\\GuardedNavigationFailed', JSON.stringify(outcome));
     assert.match(outcome.message, /no \/navigate-guarded endpoint/);
     assert.equal(page.connections, 0, 'the old service opened the page');
 });
 
-test('control: without the option the old service does open the page', () => {
-    const outcome = send(false);
+test('control: without the option the old service does open the page', async () => {
+    const outcome = await send(false);
 
     assert.equal(outcome.threw, null, JSON.stringify(outcome));
     assert.equal(outcome.status, 200);

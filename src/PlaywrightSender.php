@@ -57,7 +57,7 @@ class PlaywrightSender implements Sender
 
         // A guarded request goes to an endpoint of its own: an older service has no such route and answers 404
         // without opening the page, where it would ignore an unknown field on /navigate and open it.
-        $guarded = $pendingRequest->config()->get('block_private_hosts') === true;
+        $guarded = $this->wantsGuard($pendingRequest->config()->get('block_private_hosts'));
 
         $options = [
             'json' => array_filter([
@@ -117,6 +117,23 @@ class PlaywrightSender implements Sender
     public function sendAsync(PendingRequest $pendingRequest): PromiseInterface
     {
         return Create::promiseFor($this->send($pendingRequest));
+    }
+
+    /**
+     * Whether the request asked for the guard. Only `true` and `false` (or no value) are read; anything else (`1`,
+     * `'true'`, `'false'`, from an env file or a database) throws, so a value meant to turn the guard on can never
+     * quietly send the request to the unguarded endpoint.
+     */
+    private function wantsGuard(mixed $value): bool
+    {
+        if ($value === null || is_bool($value)) {
+            return $value === true;
+        }
+
+        throw new GuardedNavigationFailed(sprintf(
+            'block_private_hosts must be true or false, got %s; the request was not sent.',
+            get_debug_type($value),
+        ));
     }
 
     /**

@@ -1,11 +1,21 @@
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { GuardProxy } = require('./guard-proxy');
 const { LAUNCH_ARGS, CONTEXT_OPTIONS, navigatePage } = require('./navigate');
 
 /**
  * WebRTC may then use only TCP through the proxy, which judges it like any other connection: no UDP leaves the
  * browser for a STUN or TURN server, and no host candidate is gathered.
+ *
+ * Two ways of saying it, because each browser honours only one. The switch holds in Playwright's headless shell, but
+ * Chrome and headed Chromium ignore it (measured with Chrome 147 and Chromium 147, 2026-12-17). The profile
+ * preference holds in Chrome and Chromium, headed and headless, and in every fresh context of that browser. So the
+ * guarded browser runs on a temporary profile holding the preference, and carries the switch as well.
  */
-const WEBRTC_POLICY_ARG = '--force-webrtc-ip-handling-policy=disable_non_proxied_udp';
+const WEBRTC_POLICY = 'disable_non_proxied_udp';
+const WEBRTC_POLICY_ARG = `--force-webrtc-ip-handling-policy=${WEBRTC_POLICY}`;
+const WEBRTC_PREFERENCES = { webrtc: { ip_handling_policy: WEBRTC_POLICY } };
 
 /**
  * Chromium sends `localhost`, loopback and link-local addresses around a proxy unless the bypass list removes
@@ -22,8 +32,10 @@ class GuardError extends Error {
 }
 
 /**
- * The browser for guarded requests: a second browser, launched on first use, without the saved profile. Chrome
- * first, then Chromium, headed or headless as the shared one is.
+ * The browser for guarded requests: a second browser, launched on first use, on a temporary profile made for it (so
+ * not the saved one) that holds the WebRTC preference; the profile is deleted when the browser closes. Chrome first,
+ * then Chromium, headed or headless as the shared one is. Requests never use its default context: each gets a fresh
+ * one from `browser.newContext`, which inherits the preference.
  */
 class GuardedBrowser {
     /**
@@ -35,31 +47,54 @@ class GuardedBrowser {
         this.launching = null;
     }
 
+    /** @returns {Promise<import('playwright').Browser>} */
     get() {
         if (!this.launching) {
-            this.launching = this.launch().then((browser) => {
-                browser.on('disconnected', () => {
-                    this.launching = null;
+            const launching = this.launch().then((launched) => {
+                launched.browser.on('disconnected', () => {
+                    if (this.launching === launching) {
+                        this.launching = null;
+                    }
+                    removeProfile(launched.profile);
                 });
 
-                return browser;
+                return launched;
             }, (err) => {
-                this.launching = null;
+                if (this.launching === launching) {
+                    this.launching = null;
+                }
                 throw err;
             });
+            this.launching = launching;
         }
 
-        return this.launching;
+        return this.launching.then((launched) => launched.browser);
     }
 
     async launch() {
         const options = { headless: this.headless, args: [...LAUNCH_ARGS, WEBRTC_POLICY_ARG] };
+        let lastError;
 
-        try {
-            return await this.chromium.launch({ ...options, channel: 'chrome' });
-        } catch {
-            return await this.chromium.launch(options);
+        for (const channel of ['chrome', undefined]) {
+            const profile = makeProfile();
+
+            try {
+                const persistent = await this.chromium.launchPersistentContext(profile, channel ? { ...options, channel } : options);
+                const browser = persistent.browser();
+
+                if (!browser) {
+                    await persistent.close();
+                    throw new Error('the guarded browser gave no Browser to open fresh contexts in');
+                }
+
+                return { browser, profile };
+            } catch (err) {
+                removeProfile(profile);
+                lastError = err;
+            }
         }
+
+        throw lastError;
     }
 
     async close() {
@@ -67,10 +102,26 @@ class GuardedBrowser {
         this.launching = null;
 
         if (launching) {
-            const browser = await launching.catch(() => null);
-            await browser?.close();
+            const launched = await launching.catch(() => null);
+
+            if (launched) {
+                await launched.browser.close();
+                removeProfile(launched.profile);
+            }
         }
     }
+}
+
+function makeProfile() {
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'playwright-guarded-'));
+    fs.mkdirSync(path.join(profile, 'Default'));
+    fs.writeFileSync(path.join(profile, 'Default', 'Preferences'), JSON.stringify(WEBRTC_PREFERENCES));
+
+    return profile;
+}
+
+function removeProfile(profile) {
+    fs.rmSync(profile, { recursive: true, force: true });
 }
 
 /** Refuse a first address that is not http or https, before anything is opened. */
@@ -142,4 +193,4 @@ async function navigateGuarded(guardedBrowser, request, testOptions = {}) {
     }
 }
 
-module.exports = { GuardedBrowser, GuardError, navigateGuarded, assertNavigableUrl, WEBRTC_POLICY_ARG, PROXY_BYPASS };
+module.exports = { GuardedBrowser, GuardError, navigateGuarded, assertNavigableUrl, WEBRTC_POLICY_ARG, WEBRTC_PREFERENCES, PROXY_BYPASS };

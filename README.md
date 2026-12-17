@@ -272,15 +272,16 @@ class MenuPageRequest extends Request
 The sender then sends it to the service's `POST /navigate-guarded` instead of `/navigate`. That endpoint:
 
 - refuses a URL that is not `http` or `https` before opening anything;
-- opens the page in a fresh context of a second browser (launched on first use, without the saved profile, so the
-  page shares no cookies or clearances), with service workers blocked;
+- opens the page in a fresh context of a second browser (launched on first use on a temporary profile of its own,
+  not the saved one, so the page shares no cookies or clearances), with service workers blocked;
 - sends every connection that context makes, redirects, subrequests, popups, WebSockets and the body refetch
   included, through a proxy the service runs for this one request. The proxy resolves each host itself, refuses it
   unless every address it has is globally routable unicast, and connects to the address it checked, so a second DNS
   answer cannot change it. It refuses loopback, the private and shared ranges, link-local and metadata addresses,
   unique local, multicast, reserved and documentation ranges, and IPv4 addresses written inside IPv6 ones;
-- launches the browser with WebRTC limited to TCP through that proxy (`disable_non_proxied_udp`), so a STUN or TURN
-  server is judged like anything else;
+- limits WebRTC to TCP through that proxy (`disable_non_proxied_udp`), so a STUN or TURN server is judged like
+  anything else. It is set as a preference in the temporary profile, because Chrome and headed Chromium ignore the
+  `--force-webrtc-ip-handling-policy` switch, and as that switch too, which the headless shell honours;
 - closes the context, its popups and the proxy before it answers, and answers with `final_url` (the page's address
   when the work was done) and `blocked` (how many connections the proxy refused).
 
